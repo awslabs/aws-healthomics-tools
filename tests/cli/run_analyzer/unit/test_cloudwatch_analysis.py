@@ -177,6 +177,64 @@ class TestRecommendations(unittest.TestCase):
         add_metrics(run, [run], _pricing())
         self.assertEqual(run["metrics"]["cwStorageMaximumGiB"], 42.0)
 
+    def test_s3_run_has_no_run_storage_estimate(self):
+        run = _run()
+        run["storageType"] = "S3"
+        task = _task()
+        run_pricing = _pricing()
+        with unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            add_metrics(run, [run, task], run_pricing)
+            add_metrics(task, [run, task], _pricing())
+        self.assertEqual(err.getvalue(), "")
+        run_pricing.get_price.assert_not_called()
+        self.assertNotIn("estimatedUSD", run["metrics"])
+        self.assertNotIn("minimumUSD", run["metrics"])
+        self.assertEqual(task["metrics"]["estimatedUSD"], 1.0)
+        self.assertTrue(task["metrics"].get("omicsInstanceTypeMinimum"))
+
+    def test_unknown_storage_type_warns_instead_of_failing(self):
+        run = _run()
+        run["storageType"] = "SOMETHING_NEW\x1b[31m\nforged line"
+        with unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            add_metrics(run, [run], _pricing())
+        warning = err.getvalue()
+        self.assertIn("unknown storage type 'SOMETHING_NEW\\x1b[31m\\nforged line'", warning)
+        self.assertNotIn("\x1b", warning)
+        self.assertEqual(warning.count("\n"), 1)
+        self.assertNotIn("estimatedUSD", run["metrics"])
+        self.assertNotIn("minimumUSD", run["metrics"])
+
+    def test_dynamic_run_still_priced(self):
+        run = _run()
+        run["metrics"] = {"storageMaximumGiB": 100.0, "storageAverageGiB": 50.0}
+        pricing = _pricing()
+        add_metrics(run, [run], pricing)
+        self.assertEqual(
+            pricing.get_price.call_args_list,
+            [
+                unittest.mock.call("Dynamic Run Storage", "us-east-1", 50.0 * 600 / 3600.0),
+                unittest.mock.call("Run Storage", "us-east-1", 1200 * 600 / 3600.0),
+            ],
+        )
+        self.assertEqual(run["metrics"]["estimatedUSD"], 1.0)
+        self.assertEqual(run["metrics"]["minimumUSD"], 1.0)
+
+    def test_static_run_still_priced(self):
+        run = _run()
+        run["storageType"] = "STATIC"
+        run["storageCapacity"] = 4800
+        pricing = _pricing()
+        add_metrics(run, [run], pricing)
+        self.assertEqual(
+            pricing.get_price.call_args_list,
+            [
+                unittest.mock.call("Run Storage", "us-east-1", 4800 * 600 / 3600.0),
+                unittest.mock.call("Run Storage", "us-east-1", 4800 * 600 / 3600.0),
+            ],
+        )
+        self.assertEqual(run["metrics"]["estimatedUSD"], 1.0)
+        self.assertEqual(run["metrics"]["minimumUSD"], 1.0)
+
 
 class TestStatsColumns(unittest.TestCase):
     def _stats(self, resources):
