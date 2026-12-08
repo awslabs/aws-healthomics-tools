@@ -250,7 +250,16 @@ def add_metrics(
     else:
         _add_cloudwatch_task_metrics(res, metrics, running)
 
-    if rtype == "run":
+    if rtype == "run" and storage_type not in (
+        STORAGE_TYPE_STATIC_RUN_STORAGE,
+        STORAGE_TYPE_DYNAMIC_RUN_STORAGE,
+    ):
+        # Run storage is priced only for the storage types above. For any other value
+        # leave the run row cost blank rather than fail the whole analysis.
+        sys.stderr.write(
+            f"{exename}: run storage cost not estimated for storage type {storage_type!r}\n"
+        )
+    elif rtype == "run":
         # Get capacity requested (static), capacity max. used (dynamic) and
         # charged storage (the requested capacity for static or average used for dynamic)
         if storage_type == STORAGE_TYPE_STATIC_RUN_STORAGE:

@@ -178,6 +178,106 @@ class TestRecommendations(unittest.TestCase):
         self.assertEqual(run["metrics"]["cwStorageMaximumGiB"], 42.0)
 
 
+class TestRunStoragePricing(unittest.TestCase):
+    """Run storage is priced only for the STATIC and DYNAMIC storage types."""
+
+    NOTE = "run storage cost not estimated for storage type"
+
+    def _unpriced(self, storage_type):
+        run = _run()
+        run["storageType"] = storage_type
+        task = _task()
+        run_pricing = _pricing()
+        with unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            add_metrics(run, [run, task], run_pricing)
+            add_metrics(task, [run, task], _pricing())
+        run_pricing.get_price.assert_not_called()
+        self.assertNotIn("estimatedUSD", run["metrics"])
+        self.assertNotIn("minimumUSD", run["metrics"])
+        # The rest of the analysis is unchanged
+        self.assertEqual(run["metrics"]["runningSeconds"], 600.0)
+        self.assertEqual(task["metrics"]["estimatedUSD"], 1.0)
+        self.assertEqual(task["metrics"]["omicsInstanceTypeMinimum"], "omics.m.4xlarge")
+        return err.getvalue()
+
+    def test_unknown_storage_type_is_not_priced(self):
+        note = self._unpriced("UNRECOGNIZED_TYPE")
+        self.assertEqual(note, f"omics-run-analyzer: {self.NOTE} 'UNRECOGNIZED_TYPE'\n")
+
+    def test_missing_storage_type_value_is_not_priced(self):
+        note = self._unpriced(None)
+        self.assertEqual(note, f"omics-run-analyzer: {self.NOTE} None\n")
+
+    def test_empty_storage_type_is_not_priced(self):
+        note = self._unpriced("")
+        self.assertEqual(note, f"omics-run-analyzer: {self.NOTE} ''\n")
+
+    def test_storage_type_is_escaped_in_note(self):
+        note = self._unpriced("UNRECOGNIZED_TYPE\x1b[31m\nforged line")
+        self.assertIn("'UNRECOGNIZED_TYPE\\x1b[31m\\nforged line'", note)
+        self.assertNotIn("\x1b", note)
+        self.assertEqual(note.count("\n"), 1)
+
+    def _priced_calls(self, run):
+        pricing = _pricing()
+        with unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            add_metrics(run, [run], pricing)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(run["metrics"]["estimatedUSD"], 1.0)
+        self.assertEqual(run["metrics"]["minimumUSD"], 1.0)
+        return pricing.get_price.call_args_list
+
+    def test_dynamic_run_pricing_calls(self):
+        run = _run()
+        run["metrics"] = {"storageMaximumGiB": 100.0, "storageAverageGiB": 50.0}
+        self.assertEqual(
+            self._priced_calls(run),
+            [
+                unittest.mock.call("Dynamic Run Storage", "us-east-1", 50.0 * 600 / 3600.0),
+                unittest.mock.call("Run Storage", "us-east-1", 1200 * 600 / 3600.0),
+            ],
+        )
+
+    def test_static_run_pricing_calls(self):
+        run = _run()
+        run["storageType"] = "STATIC"
+        run["storageCapacity"] = 4800
+        self.assertEqual(
+            self._priced_calls(run),
+            [
+                unittest.mock.call("Run Storage", "us-east-1", 4800 * 600 / 3600.0),
+                unittest.mock.call("Run Storage", "us-east-1", 4800 * 600 / 3600.0),
+            ],
+        )
+
+    def test_static_run_minimum_uses_peak_storage_and_headroom(self):
+        run = _run()
+        run["storageType"] = "STATIC"
+        run["storageCapacity"] = 9600
+        run["metrics"] = {"storageMaximumGiB": 1601.0}
+        pricing = _pricing()
+        add_metrics(run, [run], pricing, headroom=0.5)
+        self.assertEqual(
+            pricing.get_price.call_args_list,
+            [
+                unittest.mock.call("Run Storage", "us-east-1", 9600 * 600 / 3600.0),
+                unittest.mock.call("Run Storage", "us-east-1", 4800 * 600 / 3600.0),
+            ],
+        )
+
+    def test_run_without_storage_type_key_is_priced_as_static(self):
+        run = _run()
+        del run["storageType"]
+        run["storageCapacity"] = 4800
+        self.assertEqual(
+            self._priced_calls(run),
+            [
+                unittest.mock.call("Run Storage", "us-east-1", 4800 * 600 / 3600.0),
+                unittest.mock.call("Run Storage", "us-east-1", 4800 * 600 / 3600.0),
+            ],
+        )
+
+
 class TestStatsColumns(unittest.TestCase):
     def _stats(self, resources):
         out = io.StringIO()
@@ -206,6 +306,18 @@ class TestStatsColumns(unittest.TestCase):
         self.assertEqual(rows[1]["metricsSource"], "mixed")
         self.assertEqual(rows[2]["metricsSource"], "manifest")
         self.assertEqual(rows[2]["cwCpusP95"], "")
+
+    def test_unpriced_storage_type_leaves_run_cost_blank(self):
+        run = _run()
+        run["storageType"] = "UNRECOGNIZED_TYPE"
+        with unittest.mock.patch("sys.stderr", new_callable=io.StringIO):
+            lines = self._stats([run, _task()])
+        header = lines[0].split(",")
+        rows = [dict(zip(header, line.split(","))) for line in lines[1:]]
+        self.assertEqual([r["type"] for r in rows], ["run", "task"])
+        self.assertEqual(rows[0]["estimatedUSD"], "")
+        self.assertEqual(rows[0]["minimumUSD"], "")
+        self.assertEqual(rows[1]["estimatedUSD"], "1.000000")
 
 
 class TestFlagGating(unittest.TestCase):
