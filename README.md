@@ -433,6 +433,9 @@ For rows that are a _task_ type, the maximums, averages and reserved columns ref
 > [!WARNING]  
 > At this time AWS HealthOmics does not report the average or maximum storage used by runs that use "DYNAMIC" storage that run for under two hours. Because of this limitation the `storageMaximumGiB` and `storageAverageGiB` are set to zero and will not be included in the estimate run cost.
 
+> [!NOTE]
+> Run storage cost is estimated for runs that use "STATIC" or "DYNAMIC" storage. For a run whose storage type is not one this version prices, the `estimatedUSD` and `minimumUSD` columns of the _run_ row are left blank and a note is printed to stderr. Task rows are estimated as usual.
+
 #### Run Optimization and Estimated Cost Reduction
 
 Based on the metrics observed and calculated for a run, the application will recommend the smallest instance type that could be used for each task in the run. The type is reported in the `omicsInstanceTypeMinimum` column. To obtain this type for a task you can set the task CPU and memory requested for the task to the values of `recommendedCpus` and  `recommendedMemoryGiB` in you workflow definition. Based on this change each task would be estimated to
